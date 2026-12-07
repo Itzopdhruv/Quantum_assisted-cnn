@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data, checkpoints and run outputs (never commit patient data)
+preprocessed_data/
+BraTS2021*/
+*.nii
+*.nii.gz
+*.npz
+runs/
+predictions/
+checkpoints/
+*.pt
+*.pth
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
