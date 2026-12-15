@@ -12,7 +12,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from data.preprocessing import zscore_normalize
+from data.preprocessing import to_brats_labels, zscore_normalize
 
 
 def gaussian_importance_map(window_size: Sequence[int], sigma_scale: float = 0.5) -> torch.Tensor:
@@ -47,7 +47,7 @@ def sliding_window_inference(
     model: torch.nn.Module,
     window_size: Tuple[int, int, int] = (128, 128, 128),
     overlap: float = 0.5,
-    num_classes: int = 5,
+    num_classes: int = 4,
     sigma_scale: float = 0.5,
     use_amp: bool = True,
 ) -> torch.Tensor:
@@ -99,9 +99,11 @@ def predict_volume(
     mri: np.ndarray,
     model: torch.nn.Module,
     device: torch.device,
+    mean: Sequence[float],
+    std: Sequence[float],
     patch_size: int = 128,
     overlap: float = 0.75,
-    num_classes: int = 5,
+    num_classes: int = 4,
     use_amp: bool = True,
 ) -> np.ndarray:
     """Segment one raw, channels-first MRI volume ``(4, H, W, D)``.
@@ -111,8 +113,8 @@ def predict_volume(
     (``uint8``, values in ``{0, 1, 2, 4}``).
     """
     model.eval()
-    x = torch.from_numpy(zscore_normalize(mri))[None].to(device)
+    x = torch.from_numpy(zscore_normalize(mri, mean, std))[None].to(device)
     probs = sliding_window_inference(
         x, model, window_size=(patch_size,) * 3, overlap=overlap, num_classes=num_classes, use_amp=use_amp
     )
-    return probs.argmax(dim=1)[0].to(torch.uint8).cpu().numpy()
+    return to_brats_labels(probs.argmax(dim=1)[0].to(torch.uint8).cpu().numpy())

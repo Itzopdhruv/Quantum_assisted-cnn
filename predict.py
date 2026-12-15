@@ -13,7 +13,7 @@ import torch
 
 from data.nifti import load_brats_case, save_segmentation
 from models import QACNN
-from utils import brats_metrics, get_device, load_checkpoint, predict_volume, remove_small_components
+from utils import brats_metrics, get_device, load_checkpoint, predict_volume, remove_small_components, set_seed
 
 
 def parse_args():
@@ -26,20 +26,22 @@ def parse_args():
     p.add_argument("--min_component_size", type=int, default=500)
     p.add_argument("--no_amp", action="store_true")
     p.add_argument("--device", default="auto")
+    p.add_argument("--seed", type=int, default=42)
     return p.parse_args()
 
 
 def main():
     args = parse_args()
+    set_seed(args.seed)
     device = get_device(args.device)
 
     model = QACNN().to(device)
-    load_checkpoint(args.checkpoint, model, device)
+    config = load_checkpoint(args.checkpoint, model, device)["config"]
     model.eval()
 
     mri, seg, reference = load_brats_case(args.case_dir, load_seg=True)
-    pred = predict_volume(mri, model, device, patch_size=args.patch_size,
-                          overlap=args.overlap, use_amp=not args.no_amp)
+    pred = predict_volume(mri, model, device, config["intensity_mean"], config["intensity_std"],
+                          patch_size=args.patch_size, overlap=args.overlap, use_amp=not args.no_amp)
     pred = remove_small_components(pred, args.min_component_size)
 
     case_name = os.path.basename(os.path.normpath(args.case_dir))

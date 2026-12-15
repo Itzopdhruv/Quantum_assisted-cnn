@@ -23,7 +23,7 @@ def save_checkpoint(
     epoch: int,
     optimizer: Optional[torch.optim.Optimizer] = None,
     scheduler: Optional[Any] = None,
-    scaler: Optional[torch.amp.GradScaler] = None,
+    scaler: Optional[torch.cuda.amp.GradScaler] = None,
     best_metric: Optional[float] = None,
     config: Optional[Dict[str, Any]] = None,
     history: Optional[Dict[str, list]] = None,
@@ -53,23 +53,15 @@ def load_checkpoint(
     device: torch.device,
     optimizer: Optional[torch.optim.Optimizer] = None,
     scheduler: Optional[Any] = None,
-    scaler: Optional[torch.amp.GradScaler] = None,
-    strict: bool = True,
+    scaler: Optional[torch.cuda.amp.GradScaler] = None,
 ) -> Dict[str, Any]:
     """Load a checkpoint into ``model`` (and, optionally, the training state).
 
-    Accepts both the full checkpoints written by :func:`save_checkpoint` and a
-    bare ``state_dict`` saved with ``torch.save(model.state_dict(), path)``.
-
     Returns:
-        The checkpoint dictionary (for a bare ``state_dict``, a dictionary with
-        ``epoch = -1``).
+        The checkpoint dictionary written by :func:`save_checkpoint`.
     """
     checkpoint = torch.load(path, map_location=device, weights_only=False)
-    if not (isinstance(checkpoint, dict) and "model_state_dict" in checkpoint):
-        checkpoint = {"model_state_dict": checkpoint, "epoch": -1}
-
-    model.load_state_dict(_clean_state_dict(checkpoint["model_state_dict"]), strict=strict)
+    model.load_state_dict(_clean_state_dict(checkpoint["model_state_dict"]))
 
     if optimizer is not None and checkpoint.get("optimizer_state_dict"):
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])

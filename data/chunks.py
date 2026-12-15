@@ -18,6 +18,8 @@ from typing import Iterator, List, Sequence, Tuple
 
 import numpy as np
 
+Subject = Tuple[str, int]
+
 
 def _natural_key(text: str):
     """Sort key that orders ``data_2`` before ``data_10``."""
@@ -28,23 +30,6 @@ def find_chunk_files(data_dir: str, pattern: str = "chunk_*.npz") -> List[str]:
     """Return every chunk file in ``data_dir``, in natural order."""
     files = glob.glob(os.path.join(data_dir, pattern))
     return sorted(files, key=lambda p: _natural_key(os.path.basename(p)))
-
-
-def split_chunk_files(chunk_files: Sequence[str], val_split: float = 0.2) -> Tuple[List[str], List[str]]:
-    """Split chunk files into training and validation lists.
-
-    The split is made at the chunk level, so every patient belongs to exactly one
-    subset and no patient appears in both. The last ``val_split`` fraction of the
-    sorted chunks is kept for validation.
-    """
-    if not 0.0 < val_split < 1.0:
-        raise ValueError(f"val_split must be in (0, 1), got {val_split}")
-    if len(chunk_files) < 2:
-        raise ValueError("At least two chunk files are needed to build a train/val split.")
-
-    num_train = int(len(chunk_files) * (1.0 - val_split))
-    num_train = min(max(num_train, 1), len(chunk_files) - 1)
-    return list(chunk_files[:num_train]), list(chunk_files[num_train:])
 
 
 def paired_keys(npz: np.lib.npyio.NpzFile) -> Tuple[List[str], List[str]]:
@@ -59,20 +44,44 @@ def paired_keys(npz: np.lib.npyio.NpzFile) -> Tuple[List[str], List[str]]:
     return data_keys, label_keys
 
 
-def count_volumes(chunk_file: str) -> int:
-    """Number of patients stored in a chunk."""
-    with np.load(chunk_file) as npz:
-        return len(paired_keys(npz)[0])
-
-
-def iter_chunk_volumes(chunk_files: Sequence[str]) -> Iterator[Tuple[str, np.ndarray, np.ndarray]]:
-    """Yield ``(volume_id, mri, seg)`` for every patient in ``chunk_files``.
-
-    ``mri`` is returned exactly as stored (not yet normalised or transposed).
-    """
+def list_subjects(chunk_files: Sequence[str]) -> List[Subject]:
+    """List every subject as ``(chunk_file, index_in_chunk)``."""
+    subjects = []
     for chunk_file in chunk_files:
         with np.load(chunk_file) as npz:
-            data_keys, label_keys = paired_keys(npz)
-            stem = os.path.splitext(os.path.basename(chunk_file))[0]
-            for data_key, label_key in zip(data_keys, label_keys):
-                yield f"{stem}/{data_key}", npz[data_key], npz[label_key]
+            subjects.extend((chunk_file, i) for i in range(len(paired_keys(npz)[0])))
+    return subjects
+
+
+def split_subjects(
+    subjects: Sequence[Subject], val_ratio: float = 0.1, test_ratio: float = 0.1
+) -> Tuple[List[Subject], List[Subject], List[Subject]]:
+    """Split the subjects into disjoint training, validation and test lists."""
+    if val_ratio <= 0.0 or test_ratio <= 0.0 or val_ratio + test_ratio >= 1.0:
+        raise ValueError("val_ratio and test_ratio must be positive and sum to less than 1.")
+    if len(subjects) < 3:
+        raise ValueError("At least three subjects are needed to build a train/val/test split.")
+
+    num_val = max(1, int(len(subjects) * val_ratio))
+    num_test = max(1, int(len(subjects) * test_ratio))
+    num_train = len(subjects) - num_val - num_test
+    return (
+        list(subjects[:num_train]),
+        list(subjects[num_train:num_train + num_val]),
+        list(subjects[num_train + num_val:]),
+    )
+
+
+def load_subject(subject: Subject) -> Tuple[np.ndarray, np.ndarray]:
+    """Return the ``(mri, seg)`` arrays of one subject, exactly as stored."""
+    chunk_file, index = subject
+    with np.load(chunk_file) as npz:
+        data_keys, label_keys = paired_keys(npz)
+        return npz[data_keys[index]], npz[label_keys[index]]
+
+
+def iter_subjects(subjects: Sequence[Subject]) -> Iterator[Tuple[str, np.ndarray, np.ndarray]]:
+    """Yield ``(subject_id, mri, seg)`` for every subject."""
+    for subject in subjects:
+        stem = os.path.splitext(os.path.basename(subject[0]))[0]
+        yield (f"{stem}/{subject[1]:04d}", *load_subject(subject))

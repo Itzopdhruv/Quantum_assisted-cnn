@@ -59,14 +59,11 @@ class BalancedHybridFusion(nn.Module):
             nn.ReLU(inplace=True),
         )
 
-    def forward(self, c: torch.Tensor, q: torch.Tensor, return_weights: bool = False):
+    def forward(self, c: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
         c2, q2 = self.exp_c(c), self.exp_q(q)
         w_c, w_q = self.att_c(c2), self.att_q(q2)
 
         total = w_c + w_q + self.eps
         norm_c, norm_q = w_c / total, w_q / total
 
-        h_attn = self.fuse(torch.cat([norm_c * c2, norm_q * q2], dim=1))
-        if return_weights:
-            return h_attn, norm_c, norm_q
-        return h_attn
+        return self.fuse(torch.cat([norm_c * c2, norm_q * q2], dim=1))

@@ -13,7 +13,15 @@ import time
 import torch
 from torch.utils.data import DataLoader
 
-from data import BraTS3DChunkDataset, find_chunk_files, split_chunk_files
+from data import (
+    BraTS3DChunkDataset,
+    compute_intensity_stats,
+    find_chunk_files,
+    iter_subjects,
+    list_subjects,
+    split_subjects,
+    to_channels_first,
+)
 from losses import CombinedLoss3D
 from models import QACNN, count_parameters
 from utils import get_device, load_checkpoint, save_checkpoint, seed_worker, set_seed, train_one_epoch, validate
@@ -24,11 +32,13 @@ def parse_args():
     # Data
     p.add_argument("--data_dir", required=True, help="Folder with chunk_*.npz files.")
     p.add_argument("--output_dir", default="./runs/qacnn", help="Checkpoints and logs are written here.")
-    p.add_argument("--val_split", type=float, default=0.2, help="Fraction of chunks held out for validation.")
+    p.add_argument("--val_ratio", type=float, default=0.1, help="Fraction of subjects used for validation.")
+    p.add_argument("--test_ratio", type=float, default=0.1, help="Fraction of subjects held out for testing.")
     p.add_argument("--patch_size", type=int, default=128, help="Edge of the cubic training patch (multiple of 16).")
+    p.add_argument("--stride", type=int, default=64, help="Stride of the sub-volume sliding window.")
     p.add_argument("--num_workers", type=int, default=2)
     # Optimisation
-    p.add_argument("--epochs", type=int, default=55)
+    p.add_argument("--epochs", type=int, default=50)
     p.add_argument("--batch_size", type=int, default=1)
     p.add_argument("--accumulation_steps", type=int, default=4, help="Effective batch = batch_size x this.")
     p.add_argument("--lr", type=float, default=1e-4)
@@ -36,9 +46,9 @@ def parse_args():
     p.add_argument("--grad_clip", type=float, default=1.0)
     p.add_argument("--lr_factor", type=float, default=0.5, help="ReduceLROnPlateau factor.")
     p.add_argument("--lr_patience", type=int, default=3, help="ReduceLROnPlateau patience (epochs).")
-    p.add_argument("--early_stopping", type=int, default=0,
+    p.add_argument("--early_stopping", type=int, default=3,
                    help="Stop after this many epochs without improvement (0 disables).")
-    p.add_argument("--monitor", choices=["val_loss", "val_dice"], default="val_loss",
+    p.add_argument("--monitor", choices=["val_loss", "val_dice"], default="val_dice",
                    help="Metric used to select the best checkpoint.")
     # Loss
     p.add_argument("--alpha", type=float, default=0.5, help="Weight of the focal term in the combined loss.")
@@ -51,14 +61,18 @@ def parse_args():
     return p.parse_args()
 
 
-def build_loaders(args):
+def build_loaders(args, stats=None):
     chunk_files = find_chunk_files(args.data_dir)
     if not chunk_files:
         raise FileNotFoundError(f"No chunk_*.npz files found in {args.data_dir}")
-    train_chunks, val_chunks = split_chunk_files(chunk_files, args.val_split)
+    train_subjects, val_subjects, test_subjects = split_subjects(
+        list_subjects(chunk_files), args.val_ratio, args.test_ratio
+    )
+    if stats is None:
+        stats = compute_intensity_stats(to_channels_first(mri) for _, mri, _ in iter_subjects(train_subjects))
 
-    train_set = BraTS3DChunkDataset(train_chunks, patch_size=args.patch_size, is_train=True)
-    val_set = BraTS3DChunkDataset(val_chunks, patch_size=args.patch_size, is_train=False)
+    train_set = BraTS3DChunkDataset(train_subjects, *stats, args.patch_size, args.stride, is_train=True)
+    val_set = BraTS3DChunkDataset(val_subjects, *stats, args.patch_size, args.stride, is_train=False)
 
     common = dict(
         num_workers=args.num_workers,
@@ -70,9 +84,9 @@ def build_loaders(args):
     train_loader = DataLoader(train_set, batch_size=args.batch_size, shuffle=True, generator=generator, **common)
     val_loader = DataLoader(val_set, batch_size=args.batch_size, shuffle=False, **common)
 
-    print(f"Chunks : {len(train_chunks)} train / {len(val_chunks)} val")
-    print(f"Volumes: {len(train_set)} train / {len(val_set)} val")
-    return train_loader, val_loader
+    print(f"Subjects: {len(train_subjects)} train / {len(val_subjects)} val / {len(test_subjects)} test")
+    print(f"Patches : {len(train_set)} train / {len(val_set)} val")
+    return train_loader, val_loader, stats
 
 
 def main():
@@ -87,8 +101,6 @@ def main():
     os.makedirs(args.output_dir, exist_ok=True)
     print(f"Device: {device} | mixed precision: {use_amp}")
 
-    train_loader, val_loader = build_loaders(args)
-
     model = QACNN().to(device)
     params = count_parameters(model)
     print(f"Parameters: {params['total']:,} total ({params['quantum']} quantum)")
@@ -98,21 +110,26 @@ def main():
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
         optimizer, mode="min", factor=args.lr_factor, patience=args.lr_patience
     )
-    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
 
     config = vars(args).copy()
     history = {"train_loss": [], "train_dice": [], "val_loss": [], "val_dice": [], "lr": []}
     minimize = args.monitor == "val_loss"
     best_metric = float("inf") if minimize else float("-inf")
-    start_epoch, epochs_without_improvement = 0, 0
+    start_epoch, epochs_without_improvement, stats = 0, 0, None
 
     if args.resume:
         ckpt = load_checkpoint(args.resume, model, device, optimizer, scheduler, scaler)
-        start_epoch = ckpt.get("epoch", -1) + 1
-        history = ckpt.get("history") or history
-        if ckpt.get("best_metric") is not None:
-            best_metric = ckpt["best_metric"]
+        start_epoch = ckpt["epoch"] + 1
+        history = ckpt["history"]
+        best_metric = ckpt["best_metric"]
+        stats = ckpt["config"]["intensity_mean"], ckpt["config"]["intensity_std"]
+        scores = history[args.monitor]
+        epochs_without_improvement = len(scores) - 1 - scores.index(min(scores) if minimize else max(scores))
         print(f"Resumed from {args.resume} at epoch {start_epoch + 1}")
+
+    train_loader, val_loader, stats = build_loaders(args, stats)
+    config["intensity_mean"], config["intensity_std"] = stats
 
     for epoch in range(start_epoch, args.epochs):
         t0 = time.time()

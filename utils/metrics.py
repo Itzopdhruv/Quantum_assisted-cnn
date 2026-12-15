@@ -23,12 +23,12 @@ BRATS_REGIONS: Dict[str, Tuple[int, ...]] = {
 
 
 @torch.no_grad()
-def batch_tumor_dice(logits: torch.Tensor, target: torch.Tensor, classes: Sequence[int] = (1, 2, 4)) -> float:
+def batch_tumor_dice(logits: torch.Tensor, target: torch.Tensor, classes: Sequence[int] = (1, 2, 3)) -> float:
     """Mean hard Dice over the tumour classes present in prediction or target.
 
     A quick monitor used during training and validation. Classes absent from
-    both the prediction and the target are skipped. Returns 0.0 when no tumour
-    class is present at all.
+    both the prediction and the target are skipped. Returns ``nan`` when no
+    tumour class is present at all.
     """
     pred = logits.argmax(dim=1)
     scores = []
@@ -38,7 +38,7 @@ def batch_tumor_dice(logits: torch.Tensor, target: torch.Tensor, classes: Sequen
         denominator = p.sum() + t.sum()
         if denominator > 0:
             scores.append((2.0 * (p & t).sum() / denominator).item())
-    return float(np.mean(scores)) if scores else 0.0
+    return float(np.mean(scores)) if scores else float("nan")
 
 
 def region_mask(seg: np.ndarray, region: str) -> np.ndarray:

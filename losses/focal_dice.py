@@ -4,8 +4,7 @@
 
 * ``L_Focal = -(1 - p_t)^gamma * log(p_t)``, averaged over all voxels. It down-weights
   the easy background voxels that make up about 99% of a BraTS volume.
-* ``L_Dice`` is the soft Dice loss averaged over the active classes
-  ``{0, 1, 2, 4}``. Channel 3 is never a BraTS label, so it is skipped.
+* ``L_Dice`` is the soft Dice loss averaged over the four classes.
 """
 
 from typing import Sequence
@@ -31,7 +30,7 @@ class FocalLoss3D(nn.Module):
 class SoftDiceLoss3D(nn.Module):
     """Soft Dice loss averaged over ``classes`` (and over the batch)."""
 
-    def __init__(self, classes: Sequence[int] = (0, 1, 2, 4), smooth: float = 1e-5):
+    def __init__(self, classes: Sequence[int] = (0, 1, 2, 3), smooth: float = 1e-5):
         super().__init__()
         self.classes = tuple(classes)
         self.smooth = smooth
@@ -54,7 +53,7 @@ class SoftDiceLoss3D(nn.Module):
 class CombinedLoss3D(nn.Module):
     """``alpha * Focal + (1 - alpha) * Dice``. Both terms are computed in float32."""
 
-    def __init__(self, alpha: float = 0.5, gamma: float = 2.0, dice_classes: Sequence[int] = (0, 1, 2, 4)):
+    def __init__(self, alpha: float = 0.5, gamma: float = 2.0, dice_classes: Sequence[int] = (0, 1, 2, 3)):
         super().__init__()
         if not 0.0 <= alpha <= 1.0:
             raise ValueError(f"alpha must be in [0, 1], got {alpha}")

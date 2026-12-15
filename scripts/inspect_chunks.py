@@ -12,7 +12,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from data.chunks import count_volumes, find_chunk_files, iter_chunk_volumes  # noqa: E402
+from data.chunks import find_chunk_files, iter_subjects, list_subjects  # noqa: E402
 from data.preprocessing import to_channels_first  # noqa: E402
 
 LABEL_NAMES = {
@@ -55,13 +55,11 @@ def main():
     if not chunk_files:
         raise SystemExit(f"No chunk_*.npz files in {args.data_dir}")
 
-    total = sum(count_volumes(f) for f in chunk_files)
-    print(f"Found {len(chunk_files)} chunk file(s) holding {total} case(s).")
+    subjects = list_subjects(chunk_files)
+    print(f"Found {len(chunk_files)} chunk file(s) holding {len(subjects)} case(s).")
 
     all_ok = True
-    for i, (case_id, mri, seg) in enumerate(iter_chunk_volumes(chunk_files)):
-        if i >= args.num_cases:
-            break
+    for case_id, mri, seg in iter_subjects(subjects[: args.num_cases]):
         all_ok &= describe_case(case_id, mri, seg)
 
     print("\nAll inspected labels are valid BraTS 2021 labels {0, 1, 2, 4}." if all_ok

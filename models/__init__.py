@@ -1,7 +1,7 @@
 from .blocks import ChannelAttention3D, DecoderBlock3D, EncoderBlock3D
 from .fusion import BalancedHybridFusion
-from .qacnn import BRATS_LABELS, NUM_CLASSES, QACNN, TUMOR_LABELS, count_parameters
-from .quantum_circuit import N_LAYERS, N_QUBITS, build_quantum_circuit, build_quantum_layer
+from .qacnn import NUM_CLASSES, QACNN, count_parameters
+from .quantum_circuit import N_LAYERS, N_QUBITS, N_SHOTS, QuantumLayer, build_quantum_circuit
 
 __all__ = [
     "QACNN",
@@ -11,10 +11,9 @@ __all__ = [
     "DecoderBlock3D",
     "BalancedHybridFusion",
     "build_quantum_circuit",
-    "build_quantum_layer",
+    "QuantumLayer",
     "N_QUBITS",
     "N_LAYERS",
+    "N_SHOTS",
     "NUM_CLASSES",
-    "BRATS_LABELS",
-    "TUMOR_LABELS",
 ]

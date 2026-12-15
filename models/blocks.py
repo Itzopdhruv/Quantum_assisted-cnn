@@ -1,9 +1,12 @@
 """Classical 3D building blocks of the QA-CNN encoder and decoder."""
 
-from typing import Tuple
+from typing import Optional
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
+
+NUM_GROUPS = 8
 
 
 class ChannelAttention3D(nn.Module):
@@ -29,42 +32,44 @@ class ChannelAttention3D(nn.Module):
         return x * weights
 
 
-def double_conv3d(in_channels: int, out_channels: int) -> nn.Sequential:
-    """Two ``Conv3d(3x3x3) -> BatchNorm3d -> ReLU`` layers."""
-    return nn.Sequential(
-        nn.Conv3d(in_channels, out_channels, kernel_size=3, padding=1),
-        nn.BatchNorm3d(out_channels),
-        nn.ReLU(inplace=True),
-        nn.Conv3d(out_channels, out_channels, kernel_size=3, padding=1),
-        nn.BatchNorm3d(out_channels),
-        nn.ReLU(inplace=True),
-    )
-
-
 class EncoderBlock3D(nn.Module):
-    """Double convolution, then channel attention, then 2x max-pooling.
-
-    Returns the down-sampled features and the full-resolution skip features.
-    """
+    """Residual double convolution, channel attention, then 2x max-pooling."""
 
     def __init__(self, in_channels: int, out_channels: int):
         super().__init__()
-        self.conv = double_conv3d(in_channels, out_channels)
+        self.conv = nn.Sequential(
+            nn.Conv3d(in_channels, out_channels, kernel_size=3, padding=1),
+            nn.GroupNorm(NUM_GROUPS, out_channels),
+            nn.ReLU(inplace=True),
+            nn.Conv3d(out_channels, out_channels, kernel_size=3, padding=1),
+            nn.GroupNorm(NUM_GROUPS, out_channels),
+        )
+        self.shortcut = nn.Conv3d(in_channels, out_channels, kernel_size=1)
+        self.relu = nn.ReLU(inplace=True)
         self.att = ChannelAttention3D(out_channels)
         self.down = nn.MaxPool3d(kernel_size=2)
 
-    def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        skip = self.att(self.conv(x))
-        return self.down(skip), skip
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.relu(self.conv(x) + self.shortcut(x))
+        return self.down(self.att(x))
 
 
 class DecoderBlock3D(nn.Module):
-    """2x transposed-convolution upsampling, skip concatenation, double convolution."""
+    """2x transposed-convolution upsampling, optional skip concatenation, convolution."""
 
     def __init__(self, in_channels: int, skip_channels: int, out_channels: int):
         super().__init__()
-        self.up = nn.ConvTranspose3d(in_channels, out_channels, kernel_size=2, stride=2)
-        self.conv = double_conv3d(out_channels + skip_channels, out_channels)
+        self.up = nn.Sequential(
+            nn.ConvTranspose3d(in_channels, out_channels, kernel_size=3, stride=2, padding=1, output_padding=1),
+            nn.GroupNorm(NUM_GROUPS, out_channels),
+            nn.ReLU(inplace=True),
+        )
+        self.conv = nn.Conv3d(out_channels + skip_channels, out_channels, kernel_size=3, padding=1)
 
-    def forward(self, x: torch.Tensor, skip: torch.Tensor) -> torch.Tensor:
-        return self.conv(torch.cat([self.up(x), skip], dim=1))
+    def forward(self, x: torch.Tensor, skip: Optional[torch.Tensor] = None) -> torch.Tensor:
+        x = self.up(x)
+        if skip is not None:
+            if x.shape[2:] != skip.shape[2:]:
+                x = F.interpolate(x, size=skip.shape[2:], mode="trilinear", align_corners=False)
+            x = torch.cat([x, skip], dim=1)
+        return self.conv(x)

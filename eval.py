@@ -17,18 +17,25 @@ import os
 import torch
 from tqdm import tqdm
 
-from data import FLAIR_INDEX, count_volumes, find_chunk_files, iter_chunk_volumes, split_chunk_files, to_channels_first
+from data import FLAIR_INDEX, find_chunk_files, iter_subjects, list_subjects, split_subjects, to_channels_first
 from models import QACNN
-from utils import brats_metrics, get_device, load_checkpoint, predict_volume, remove_small_components, summarize
+from utils import (
+    brats_metrics,
+    get_device,
+    load_checkpoint,
+    predict_volume,
+    remove_small_components,
+    set_seed,
+    summarize,
+)
 
 
 def parse_args():
     p = argparse.ArgumentParser(description="Evaluate QA-CNN with sliding-window inference.")
-    p.add_argument("--checkpoint", required=True, help="best.pt from train.py, or a bare state_dict.")
+    p.add_argument("--checkpoint", required=True, help="best.pt from train.py.")
     p.add_argument("--data_dir", required=True, help="Folder with chunk_*.npz files.")
-    p.add_argument("--split", choices=["val", "all"], default="val",
-                   help="'val' uses the same chunk-level hold-out as train.py.")
-    p.add_argument("--val_split", type=float, default=0.2, help="Must match the value used for training.")
+    p.add_argument("--split", choices=["val", "test"], default="test",
+                   help="Subject-level split defined by the ratios stored in the checkpoint.")
     p.add_argument("--patch_size", type=int, default=128)
     p.add_argument("--overlap", type=float, default=0.75, help="Sliding-window overlap in [0, 1).")
     p.add_argument("--min_component_size", type=int, default=500,
@@ -39,26 +46,27 @@ def parse_args():
     p.add_argument("--save_figures", action="store_true", help="Save an overlay figure per case (needs --output_dir).")
     p.add_argument("--no_amp", action="store_true")
     p.add_argument("--device", default="auto")
+    p.add_argument("--seed", type=int, default=42)
     return p.parse_args()
 
 
 def main():
     args = parse_args()
+    set_seed(args.seed)
     device = get_device(args.device)
 
     chunk_files = find_chunk_files(args.data_dir)
     if not chunk_files:
         raise FileNotFoundError(f"No chunk_*.npz files found in {args.data_dir}")
-    if args.split == "val":
-        _, chunk_files = split_chunk_files(chunk_files, args.val_split)
-
-    total_cases = sum(count_volumes(f) for f in chunk_files)
-    if args.max_cases is not None:
-        total_cases = min(total_cases, args.max_cases)
 
     model = QACNN().to(device)
-    load_checkpoint(args.checkpoint, model, device)
+    config = load_checkpoint(args.checkpoint, model, device)["config"]
     model.eval()
+
+    _, val_subjects, test_subjects = split_subjects(
+        list_subjects(chunk_files), config["val_ratio"], config["test_ratio"]
+    )
+    subjects = (val_subjects if args.split == "val" else test_subjects)[: args.max_cases]
 
     if args.output_dir:
         os.makedirs(args.output_dir, exist_ok=True)
@@ -70,13 +78,11 @@ def main():
         os.makedirs(os.path.join(args.output_dir, "figures"), exist_ok=True)
 
     rows = []
-    progress = tqdm(iter_chunk_volumes(chunk_files), total=total_cases, desc="Evaluating")
-    for i, (case_id, mri, seg) in enumerate(progress):
-        if i >= total_cases:
-            break
+    progress = tqdm(iter_subjects(subjects), total=len(subjects), desc="Evaluating")
+    for case_id, mri, seg in progress:
         mri = to_channels_first(mri)
-        pred = predict_volume(mri, model, device, patch_size=args.patch_size,
-                              overlap=args.overlap, use_amp=not args.no_amp)
+        pred = predict_volume(mri, model, device, config["intensity_mean"], config["intensity_std"],
+                              patch_size=args.patch_size, overlap=args.overlap, use_amp=not args.no_amp)
         pred = remove_small_components(pred, args.min_component_size)
 
         metrics = brats_metrics(pred, seg, compute_hd95=not args.no_hd95)

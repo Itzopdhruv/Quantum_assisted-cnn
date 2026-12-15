@@ -1,7 +1,8 @@
 """Training and validation loops used by ``train.py``."""
 
-from typing import Dict
+from typing import Dict, List
 
+import numpy as np
 import torch
 from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
@@ -9,12 +10,17 @@ from tqdm.auto import tqdm
 from .metrics import batch_tumor_dice
 
 
+def _mean_dice(scores: List[float]) -> float:
+    """Mean over the batches that contain tumour."""
+    return float(np.nanmean(scores)) if np.isfinite(scores).any() else 0.0
+
+
 def train_one_epoch(
     model: torch.nn.Module,
     loader: DataLoader,
     criterion: torch.nn.Module,
     optimizer: torch.optim.Optimizer,
-    scaler: torch.amp.GradScaler,
+    scaler: torch.cuda.amp.GradScaler,
     device: torch.device,
     accumulation_steps: int = 4,
     grad_clip: float = 1.0,
@@ -30,7 +36,7 @@ def train_one_epoch(
     """
     model.train()
     amp_enabled = use_amp and device.type == "cuda"
-    total_loss, total_dice, num_batches = 0.0, 0.0, len(loader)
+    total_loss, dice_scores, num_batches = 0.0, [], len(loader)
 
     optimizer.zero_grad(set_to_none=True)
     progress = tqdm(loader, desc=desc, leave=False)
@@ -54,10 +60,10 @@ def train_one_epoch(
         batch_loss = loss.item()
         batch_dice = batch_tumor_dice(logits.detach(), seg)
         total_loss += batch_loss
-        total_dice += batch_dice
+        dice_scores.append(batch_dice)
         progress.set_postfix(loss=f"{batch_loss:.4f}", dice=f"{batch_dice:.4f}")
 
-    return {"loss": total_loss / max(num_batches, 1), "dice": total_dice / max(num_batches, 1)}
+    return {"loss": total_loss / max(num_batches, 1), "dice": _mean_dice(dice_scores)}
 
 
 @torch.no_grad()
@@ -69,10 +75,10 @@ def validate(
     use_amp: bool = True,
     desc: str = "val",
 ) -> Dict[str, float]:
-    """Patch-level validation loss and tumour Dice (centre-cropped patches)."""
+    """Patch-level validation loss and tumour Dice."""
     model.eval()
     amp_enabled = use_amp and device.type == "cuda"
-    total_loss, total_dice, num_batches = 0.0, 0.0, len(loader)
+    total_loss, dice_scores, num_batches = 0.0, [], len(loader)
 
     progress = tqdm(loader, desc=desc, leave=False)
     for mri, seg in progress:
@@ -86,7 +92,7 @@ def validate(
         batch_loss = loss.item()
         batch_dice = batch_tumor_dice(logits, seg)
         total_loss += batch_loss
-        total_dice += batch_dice
+        dice_scores.append(batch_dice)
         progress.set_postfix(loss=f"{batch_loss:.4f}", dice=f"{batch_dice:.4f}")
 
-    return {"loss": total_loss / max(num_batches, 1), "dice": total_dice / max(num_batches, 1)}
+    return {"loss": total_loss / max(num_batches, 1), "dice": _mean_dice(dice_scores)}

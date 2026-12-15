@@ -1,7 +1,8 @@
 """Volume-level preprocessing and augmentation for multimodal 3D MRI."""
 
+import itertools
 import random
-from typing import Optional, Tuple
+from typing import Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -21,23 +22,57 @@ def to_channels_first(mri: np.ndarray) -> np.ndarray:
     raise ValueError(f"Could not find the modality axis (size 4) in shape {mri.shape}")
 
 
-def zscore_normalize(mri: np.ndarray, eps: float = 1e-8) -> np.ndarray:
-    """Z-score normalise each modality over its non-zero (brain) voxels.
+def to_class_indices(seg: np.ndarray) -> np.ndarray:
+    """Map the BraTS labels ``{0, 1, 2, 4}`` to the classes ``{0, 1, 2, 3}``."""
+    return np.where(seg == 4, 3, seg)
 
-    Background voxels (intensity 0) stay at 0, so the skull-stripped
-    background does not bias the statistics.
+
+def to_brats_labels(classes: np.ndarray) -> np.ndarray:
+    """Map the classes ``{0, 1, 2, 3}`` back to the BraTS labels ``{0, 1, 2, 4}``."""
+    return np.where(classes == 3, 4, classes)
+
+
+def compute_intensity_stats(volumes: Iterable[np.ndarray]) -> Tuple[List[float], List[float]]:
+    """Mean and standard deviation of each modality over the brain voxels of ``volumes``.
+
+    Args:
+        volumes: Channels-first volumes of the training cohort.
+    """
+    count, total, total_sq = np.zeros(NUM_MODALITIES), np.zeros(NUM_MODALITIES), np.zeros(NUM_MODALITIES)
+    for mri in volumes:
+        for c in range(NUM_MODALITIES):
+            values = mri[c][mri[c] > 0].astype(np.float64)
+            count[c] += values.size
+            total[c] += values.sum()
+            total_sq[c] += np.square(values).sum()
+    mean = total / np.maximum(count, 1)
+    std = np.sqrt(np.maximum(total_sq / np.maximum(count, 1) - mean**2, 0.0))
+    return mean.tolist(), std.tolist()
+
+
+def zscore_normalize(
+    mri: np.ndarray, mean: Sequence[float], std: Sequence[float], clip: float = 5.0, eps: float = 1e-8
+) -> np.ndarray:
+    """Z-score normalise each modality and clip to ``[-clip, clip]`` standard deviations.
+
+    Background voxels (intensity 0) stay at 0.
 
     Args:
         mri: Channels-first volume of shape ``(C, H, W, D)``.
+        mean: Per-modality mean of the training cohort.
+        std: Per-modality standard deviation of the training cohort.
     """
     normalized = np.zeros(mri.shape, dtype=np.float32)
     for c in range(mri.shape[0]):
-        channel = mri[c].astype(np.float32, copy=False)
-        brain = channel > 0
-        if brain.any():
-            values = channel[brain]
-            normalized[c][brain] = (values - values.mean()) / (values.std() + eps)
+        brain = mri[c] > 0
+        normalized[c][brain] = np.clip((mri[c][brain] - mean[c]) / (std[c] + eps), -clip, clip)
     return normalized
+
+
+def sliding_window_starts(shape: Sequence[int], patch_size: int, stride: int) -> List[Tuple[int, int, int]]:
+    """Corner positions of the cubic windows moved over a volume with ``stride``."""
+    axes = [range(0, max(size - patch_size, 0) + 1, stride) for size in shape]
+    return list(itertools.product(*axes))
 
 
 def pad_to_size(mri: np.ndarray, seg: Optional[np.ndarray], size: int):
@@ -52,22 +87,12 @@ def pad_to_size(mri: np.ndarray, seg: Optional[np.ndarray], size: int):
 
 
 def crop_patch(
-    mri: np.ndarray, seg: np.ndarray, patch_size: int, random_crop: bool
+    mri: np.ndarray, seg: np.ndarray, start: Sequence[int], patch_size: int
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Crop a cubic ``patch_size`` patch (random or centred) from a padded volume."""
+    """Crop the cubic ``patch_size`` patch whose corner is ``start``."""
     mri, seg = pad_to_size(mri, seg, patch_size)
-    _, h, w, d = mri.shape
-
-    if random_crop:
-        starts = [np.random.randint(0, s - patch_size + 1) for s in (h, w, d)]
-    else:
-        starts = [(s - patch_size) // 2 for s in (h, w, d)]
-
-    sh, sw, sd = starts
-    ps = patch_size
-    mri_patch = mri[:, sh:sh + ps, sw:sw + ps, sd:sd + ps]
-    seg_patch = seg[sh:sh + ps, sw:sw + ps, sd:sd + ps]
-    return mri_patch, seg_patch
+    window = tuple(slice(s, s + patch_size) for s in start)
+    return mri[(slice(None), *window)], seg[window]
 
 
 def random_flip_3d(mri: np.ndarray, seg: np.ndarray, p: float = 0.5) -> Tuple[np.ndarray, np.ndarray]:

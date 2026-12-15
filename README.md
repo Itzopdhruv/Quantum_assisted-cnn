@@ -1,7 +1,7 @@
 # QA-CNN: Quantum-Assisted CNN for Brain Tumor Segmentation
 
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.3+-ee4c2c.svg)](https://pytorch.org/)
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.0+-ee4c2c.svg)](https://pytorch.org/)
 [![PennyLane](https://img.shields.io/badge/PennyLane-quantum-6c3fc4.svg)](https://pennylane.ai/)
 
 Official PyTorch implementation of **"Quantum-Assisted CNN Model for Brain Tumor Segmentation"**.
@@ -13,7 +13,7 @@ Accurate segmentation of brain tumour sub-regions on multimodal MRI is essential
 ## Key Contributions
 
 * **Volumetric 3D processing**: the network works on `128 × 128 × 128` multimodal sub-volumes (T1, T1ce, T2, FLAIR), so no through-plane context is lost.
-* **Parallel quantum-classical bottleneck**: a 6-qubit, 2-layer variational quantum circuit (36 trainable parameters) runs alongside a classical MLP.
+* **Parallel quantum-classical bottleneck**: a 6-qubit, 2-layer variational quantum circuit (36 trainable parameters, 100 shots) runs alongside a classical MLP.
 * **Balanced hybrid fusion**: the attention weights of the two branches are normalised to sum to one, so neither branch dominates.
 * **Channel-wise modulation**: the fused 512-D vector re-weights the channels of the `8³ × 512` bottleneck before decoding.
 * **Full-volume inference**: Gaussian-weighted sliding-window inference over the native `240 × 240 × 155` volume.
@@ -23,13 +23,13 @@ Accurate segmentation of brain tumour sub-regions on multimodal MRI is essential
 ## Framework Architecture
 
 **Overall QA-CNN architecture**
-*A `4 × 128³` MRI patch passes through four 3D encoder stages to an `8³ × 512` bottleneck. Its pooled 512-D vector feeds a classical MLP and a 6-qubit variational circuit in parallel. Their outputs are fused into `h_attn`, which modulates the bottleneck channel-wise. A 3D decoder with skip connections then restores the full resolution.*
+*A `4 × 128³` MRI patch passes through four residual 3D encoder stages with channel attention to an `8³ × 512` bottleneck. Its pooled 512-D vector feeds a classical MLP and a 6-qubit variational circuit in parallel. Their outputs are fused into `h_attn`, which modulates the bottleneck channel-wise. A 3D decoder with skip connections from the encoder at `64³`, `32³` and `16³` then restores the full resolution.*
 <p align="center">
   <img src="assets/architecture.png" width="100%" />
 </p>
 
 **Variational quantum circuit**
-*Angle encoding `R_Y(πx_i)`, two variational layers of `Rot(θ, φ, λ)` rotations with a CNOT entangling chain, and Pauli-Z measurement on all six qubits.*
+*Angle encoding `R_Y(πx_i)`, two variational layers of `Rot(θ, φ, λ)` rotations with a CNOT entangling chain, and Pauli-Z measurement on all six qubits over 100 shots. The output is averaged with that of a second copy of the circuit, in which small random rotations are inserted before measurement.*
 <p align="center">
   <img src="assets/quantum_circuit.png" width="100%" />
 </p>
@@ -41,7 +41,7 @@ Accurate segmentation of brain tumour sub-regions on multimodal MRI is essential
 </p>
 
 **Progressive 3D decoder**
-*Four stages restore the resolution from `8³` to `128³`. Each stage upsamples ×2 with a transposed convolution, concatenates the encoder skip connection and refines the result with two 3D convolutions. A `1×1×1` convolution produces the class map.*
+*Four stages restore the resolution from `8³` to `128³`. Each stage upsamples ×2 with a transposed convolution, group normalization and ReLU, and refines the result with a 3D convolution. Stages 1–3 first concatenate the encoder feature map of the same resolution. A `1×1×1` convolution produces the four-class map.*
 <p align="center">
   <img src="assets/decoder.png" width="100%" />
 </p>
@@ -53,8 +53,8 @@ Accurate segmentation of brain tumour sub-regions on multimodal MRI is essential
 ### Prerequisites
 
 * Python 3.9+
-* PyTorch 2.3+ (a CUDA GPU is recommended)
-* PennyLane
+* PyTorch 2.0.1+ (a CUDA GPU is recommended)
+* PennyLane 0.32+
 
 ```bash
 pip install -r requirements.txt
@@ -80,17 +80,19 @@ python scripts/preprocess_brats.py --brats_dir /path/to/BraTS2021_Training_Data 
 ```bash
 python train.py --data_dir ./preprocessed_data \
                 --output_dir ./runs/qacnn \
-                --epochs 55 \
+                --epochs 50 \
                 --lr 1e-4
 ```
 
 **Parameters:**
 * `--data_dir`: Folder with the preprocessed `chunk_*.npz` files.
 * `--output_dir`: Where `best.pt`, `last.pt` and `history.json` are saved.
-* `--epochs`: Number of training epochs (default: `55`).
+* `--epochs`: Number of training epochs (default: `50`).
 * `--lr`: Adam learning rate (default: `1e-4`).
 * `--batch_size` / `--accumulation_steps`: Batch size and gradient accumulation (default: `1` / `4`).
-* `--patch_size`: Training patch size (default: `128`).
+* `--patch_size` / `--stride`: Sub-volume size and sliding-window stride (default: `128` / `64`).
+* `--val_ratio` / `--test_ratio`: Subject-level split ratios (default: `0.1` / `0.1`).
+* `--early_stopping`: Early-stopping patience in epochs (default: `3`).
 * `--resume`: Path to a checkpoint to resume training from.
 
 ### Evaluation
@@ -104,7 +106,7 @@ Reports Dice and HD95 for the Whole Tumour (WT), Tumour Core (TC) and Enhancing 
 
 **Parameters:**
 * `--checkpoint`: Path to the trained model.
-* `--data_dir`: Folder with the preprocessed chunks (the held-out validation split is used).
+* `--data_dir`: Folder with the preprocessed chunks (the held-out test split is used).
 * `--overlap`: Sliding-window overlap (default: `0.75`).
 * `--output_dir`: Optional folder for per-case metrics and, with `--save_figures`, overlay images.
 

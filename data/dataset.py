@@ -6,52 +6,60 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from .chunks import count_volumes, paired_keys
-from .preprocessing import crop_patch, random_flip_3d, to_channels_first, zscore_normalize
+from .chunks import Subject, load_subject
+from .preprocessing import (
+    crop_patch,
+    random_flip_3d,
+    sliding_window_starts,
+    to_channels_first,
+    to_class_indices,
+    zscore_normalize,
+)
 
 
 class BraTS3DChunkDataset(Dataset):
-    """Patient-level dataset over preprocessed BraTS chunk files.
+    """Sliding-window patches of a list of BraTS subjects.
 
-    Every item is one patient. The full volume is Z-score normalised per
-    modality, then a ``patch_size`` cube is cropped from it:
-
-    * training: random crop plus random flips along all three axes;
-    * validation: deterministic centre crop, no augmentation.
+    A ``patch_size`` cube is moved with ``stride`` over every volume, and each
+    position is one item. Patches are Z-score normalised with the statistics of
+    the training cohort; random flips along all three axes are applied during
+    training only.
 
     Returns:
         ``(mri, seg)`` with ``mri`` a ``float32`` tensor of shape
-        ``(4, P, P, P)`` and ``seg`` an ``int64`` tensor of shape ``(P, P, P)``.
+        ``(4, P, P, P)`` and ``seg`` an ``int64`` tensor of shape
+        ``(P, P, P)`` with classes ``{0, 1, 2, 3}``.
     """
 
-    def __init__(self, chunk_files: Sequence[str], patch_size: int = 128, is_train: bool = True):
-        if len(chunk_files) == 0:
-            raise ValueError("BraTS3DChunkDataset received no chunk files.")
-        self.chunk_files = list(chunk_files)
+    def __init__(
+        self,
+        subjects: Sequence[Subject],
+        mean: Sequence[float],
+        std: Sequence[float],
+        patch_size: int = 128,
+        stride: int = 64,
+        is_train: bool = True,
+    ):
+        if len(subjects) == 0:
+            raise ValueError("BraTS3DChunkDataset received no subjects.")
+        self.mean, self.std = mean, std
         self.patch_size = patch_size
         self.is_train = is_train
 
-        self.samples: List[Tuple[str, int]] = []
-        for chunk_file in self.chunk_files:
-            for local_idx in range(count_volumes(chunk_file)):
-                self.samples.append((chunk_file, local_idx))
+        self.samples: List[Tuple[Subject, Tuple[int, int, int]]] = []
+        for subject in subjects:
+            shape = load_subject(subject)[1].shape
+            self.samples.extend((subject, start) for start in sliding_window_starts(shape, patch_size, stride))
 
     def __len__(self) -> int:
         return len(self.samples)
 
-    def _load_volume(self, idx: int) -> Tuple[np.ndarray, np.ndarray]:
-        chunk_file, local_idx = self.samples[idx]
-        with np.load(chunk_file) as npz:
-            data_keys, label_keys = paired_keys(npz)
-            mri = npz[data_keys[local_idx]]
-            seg = npz[label_keys[local_idx]]
-        return to_channels_first(mri), seg
-
     def __getitem__(self, idx: int):
-        mri, seg = self._load_volume(idx)
-        mri = zscore_normalize(mri)
-
-        mri, seg = crop_patch(mri, seg, self.patch_size, random_crop=self.is_train)
+        subject, start = self.samples[idx]
+        mri, seg = load_subject(subject)
+        mri, seg = crop_patch(to_channels_first(mri), seg, start, self.patch_size)
+        mri = zscore_normalize(mri, self.mean, self.std)
+        seg = to_class_indices(seg)
         if self.is_train:
             mri, seg = random_flip_3d(mri, seg)
 
